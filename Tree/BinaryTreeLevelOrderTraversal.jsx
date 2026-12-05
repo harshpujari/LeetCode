@@ -1,0 +1,718 @@
+import { useState, useEffect, useMemo } from "react";
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Theme
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const C = {
+  bg: '#0a0e17', surface: '#111827', surface2: '#1a2340',
+  border: '#2a3555', text: '#e2e8f0', dim: '#64748b',
+  accent: '#38bdf8', accentGlow: 'rgba(56,189,248,0.15)',
+  green: '#4ade80', greenGlow: 'rgba(74,222,128,0.15)',
+  orange: '#fb923c', orangeGlow: 'rgba(251,146,60,0.15)',
+  red: '#f87171', redGlow: 'rgba(248,113,113,0.15)',
+  purple: '#a78bfa', purpleGlow: 'rgba(167,139,250,0.15)',
+};
+
+const mono = "'Menlo','Monaco','Cascadia Code','Consolas','JetBrains Mono',monospace";
+const sans = "system-ui,-apple-system,'Segoe UI',sans-serif";
+const T = 'all 0.4s cubic-bezier(0.4,0,0.2,1)';
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Problem Setup
+//   Default: root = [3,9,20,null,null,15,7]   (LeetCode example 1) → [[3],[9,20],[15,7]]
+//   Input uses LeetCode's level-order format; steps are regenerated.
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const DEFAULT_TEXT = '[3,9,20,null,null,15,7]';
+const MAX_NODES = 31;
+const MAX_DEPTH = 6;          // levels 0..5
+
+const PRESETS = [
+  { label: 'example 1',  text: '[3,9,20,null,null,15,7]' },
+  { label: 'example 2',  text: '[1]' },
+  { label: 'example 3',  text: '[]' },
+  { label: 'full',       text: '[1,2,3,4,5,6,7]' },
+  { label: 'left chain', text: '[1,2,null,3,null,4]' },
+  { label: 'uneven',     text: '[1,2,3,4,null,null,5,6,null,null,7]' },
+];
+
+// Build the tree exactly like LeetCode: values fill each parent's left, then right, in BFS order.
+function parseTree(text) {
+  const inner = text.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
+  const tokens = inner ? inner.split(',').map(t => t.trim()) : [];
+  if (tokens.some(t => t === '')) return { error: 'Empty value between commas.' };
+  for (const t of tokens) {
+    if (t !== 'null' && !/^-?\d+$/.test(t)) return { error: `"${t}" is not an integer or null.` };
+    if (t !== 'null' && Math.abs(Number(t)) > 999) return { error: `Values must be in -999…999 (got ${t}).` };
+  }
+  if (!tokens.length || tokens[0] === 'null') {
+    if (tokens.slice(1).some(t => t !== 'null')) return { error: 'Root is null, so no other values can be attached.' };
+    return { value: { nodes: [], root: null } };
+  }
+  const nodes = [];
+  const mk = (val, depth) => { const n = { id: nodes.length, val, left: null, right: null, depth }; nodes.push(n); return n.id; };
+  const root = mk(Number(tokens[0]), 0);
+  const pending = [root];
+  let i = 1;
+  while (i < tokens.length) {
+    if (!pending.length) return { error: `Value "${tokens[i]}" has no parent to attach to.` };
+    const p = nodes[pending.shift()];
+    for (const side of ['left', 'right']) {
+      if (i >= tokens.length) break;
+      const t = tokens[i++];
+      if (t !== 'null') { const id = mk(Number(t), p.depth + 1); p[side] = id; pending.push(id); }
+    }
+  }
+  if (nodes.length > MAX_NODES) return { error: `At most ${MAX_NODES} nodes (got ${nodes.length}).` };
+  const depth = Math.max(...nodes.map(n => n.depth)) + 1;
+  if (depth > MAX_DEPTH) return { error: `At most ${MAX_DEPTH} levels so the tree fits (got ${depth}).` };
+  return { value: { nodes, root } };
+}
+
+// x = in-order position, y = depth
+function layout(nodes, root) {
+  const pos = {};
+  let k = 0;
+  const walk = (id) => { if (id === null) return; walk(nodes[id].left); pos[id] = k++; walk(nodes[id].right); };
+  walk(root);
+  return pos;
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Code Lines  (Solution only — q is the linked-list Deque from the .py file)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const CODE = [
+  { t: "def levelOrder(self, root: Optional[TreeNode]) -> List[List[int]]:", ind: 0 }, // 0
+  { t: "if not root:",                                                      ind: 1 }, // 1
+  { t: "return []",                                                         ind: 2 }, // 2
+  { t: "res = []",                                                          ind: 1 }, // 3
+  { t: "q = Deque([root])",                                                 ind: 1 }, // 4
+  { t: "while q:",                                                          ind: 1 }, // 5
+  { t: "level = []",                                                        ind: 2 }, // 6
+  { t: "for _ in range(len(q)):",                                           ind: 2 }, // 7
+  { t: "node = q.popleft()",                                                ind: 3 }, // 8
+  { t: "level.append(node.val)",                                            ind: 3 }, // 9
+  { t: "q.extend(child for child in (node.left, node.right) if child)",     ind: 3 }, // 10
+  { t: "res.append(level)",                                                 ind: 2 }, // 11
+  { t: "",                                                                  ind: 0 }, // 12
+  { t: "return res",                                                        ind: 1 }, // 13
+];
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Steps — generated by running the exact algorithm on the tree.
+//   • one step when a level starts (len(q) is frozen)
+//   • one step per popleft (visit node, enqueue its children)
+//   • one step when the level is appended to res
+//
+// Example trace for the default input [3,9,20,null,null,15,7]:
+//   level 0: q=[3]       → pop 3, add 9,20     → res [[3]]
+//   level 1: q=[9,20]    → pop 9 (no kids), pop 20, add 15,7 → res [[3],[9,20]]
+//   level 2: q=[15,7]    → pop 15, pop 7       → res [[3],[9,20],[15,7]]
+//   q empty → return res
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+function buildSteps(nodes, root) {
+  const steps = [];
+  const res = [];
+  const done = new Set();
+  const snap = (extra) => ({
+    q: [], cur: null, added: [], done: [...done], levelIdx: null, level: [], k: null, remaining: 0,
+    res: res.map(l => [...l]), phase: null, ...extra,
+  });
+
+  if (root === null) {
+    steps.push(snap({
+      title: 'Result: [] ✓',
+      desc: 'root is None (the tree is empty), so the early return fires: return []. No queue is ever made.',
+      phase: 'result', codeHL: [1, 2],
+    }));
+    return steps;
+  }
+
+  let q = [root];
+  steps.push(snap({
+    title: `Initial Setup — q = [${nodes[root].val}]`,
+    desc:
+      `BFS visits the tree level by level, using a queue (first in, first out). Start with just the root (${nodes[root].val}) in q. ` +
+      `q here is the linked-list Deque from the .py file: append adds at the tail, popleft removes from the head, and both are O(1). ` +
+      `The trick: at the start of each level, q holds exactly that level's nodes. So we take len(q) nodes out, and their children line up behind them as the next level.`,
+    q: [...q], phase: 'init', codeHL: [3, 4],
+  }));
+
+  let L = 0;
+  while (q.length) {
+    const k = q.length;
+    const level = [];
+    steps.push(snap({
+      title: `Level ${L} — len(q) = ${k} → process ${k} node${k === 1 ? '' : 's'}`,
+      desc:
+        `q is not empty, so start level ${L} with level = []. q holds [${q.map(id => nodes[id].val).join(', ')}], all on level ${L}. ` +
+        `range(len(q)) is evaluated once, right now, so the for loop runs exactly ${k} time${k === 1 ? '' : 's'}. ` +
+        `Children appended during the loop sit behind them in q and wait for the next level, even though len(q) changes.`,
+      q: [...q], levelIdx: L, level: [], k, remaining: k, phase: 'level', codeHL: [5, 6, 7],
+    }));
+
+    for (let j = 0; j < k; j++) {
+      const id = q.shift();
+      const n = nodes[id];
+      level.push(n.val);
+      const kids = [n.left, n.right].filter(c => c !== null);
+      q.push(...kids);
+      done.add(id);
+      const kidStr = kids.length
+        ? `Its children ${kids.map(c => nodes[c].val).join(' and ')} go on the tail of q (left before right, so the next level stays in left-to-right order).`
+        : `It has no children (both are None, filtered out by \`if child\`), so nothing is added.`;
+      steps.push(snap({
+        title: `Level ${L} · ${j + 1}/${k} — popleft ${n.val}${kids.length ? `, add ${kids.map(c => nodes[c].val).join(', ')}` : ''}`,
+        desc: `popleft() removes ${n.val} from the head of q, and level.append(${n.val}) makes level = [${level.join(', ')}]. ${kidStr}` +
+          (j === k - 1 ? ` That was the last of the ${k} nodes for level ${L}.` : ` ${k - j - 1} node${k - j - 1 === 1 ? '' : 's'} of level ${L} still to go.`),
+        q: [...q], cur: id, added: kids, levelIdx: L, level: [...level], k, remaining: k - j - 1,
+        phase: 'visit', codeHL: [7, 8, 9, 10],
+      }));
+    }
+
+    res.push(level);
+    steps.push(snap({
+      title: `Level ${L} done — res.append([${level.join(', ')}])`,
+      desc:
+        `The for loop ran ${k} time${k === 1 ? '' : 's'}, so level ${L} is complete: append [${level.join(', ')}] to res. ` +
+        (q.length
+          ? `q now holds exactly level ${L + 1}: [${q.map(id => nodes[id].val).join(', ')}].`
+          : `q is empty, because no node on this level had children, so the while loop will stop.`),
+      q: [...q], levelIdx: L, level: [...level], k, remaining: 0, phase: 'append', codeHL: [11],
+    }));
+    L++;
+  }
+
+  steps.push(snap({
+    title: `Result: ${JSON.stringify(res)} ✓`,
+    desc: `q is empty, so \`while q\` is False. return res: ${L} level${L === 1 ? '' : 's'}, ${nodes.length} node${nodes.length === 1 ? '' : 's'}. Each node is appended and popped exactly once, so this is O(n) time, and the queue holds at most one level plus its children.`,
+    phase: 'result', codeHL: [5, 13],
+  }));
+  return steps;
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Components
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const LEVEL_COLORS = [C.accent, C.purple, C.orange, C.green, '#f472b6', '#facc15'];
+
+function TreeView({ nodes, root, s }) {
+  if (root === null) {
+    return <div style={{ padding: '46px 16px', textAlign: 'center', fontFamily: mono, fontSize: 12, color: C.dim }}>— empty tree (root = None) —</div>;
+  }
+  const pos = layout(nodes, root);
+  const n = nodes.length;
+  const depth = Math.max(...nodes.map(x => x.depth)) + 1;
+  const R = n > 15 ? 15 : 19;
+  const XS = Math.max(R * 2 + 6, Math.min(64, Math.floor(560 / n)));
+  const YS = 66, PADX = 60, PADY = 30;
+  const W = Math.max(380, (n - 1) * XS + PADX * 2);
+  const H = (depth - 1) * YS + PADY * 2;
+  const xy = (id) => ({ x: PADX + pos[id] * XS, y: PADY + nodes[id].depth * YS });
+
+  const inQ = new Map(s.q.map((id, i) => [id, i]));
+  const done = new Set(s.done);
+  const added = new Set(s.added);
+  const curLevel = s.phase === 'result' ? -1 : s.levelIdx;
+
+  return (
+    <div style={{ overflowX: 'auto', padding: '10px 12px 4px' }}>
+      <svg width={W} height={H} style={{ display: 'block', margin: '0 auto' }}>
+        {/* level bands */}
+        {Array.from({ length: depth }, (_, d) => {
+          const active = d === curLevel;
+          return (
+            <g key={d}>
+              <rect x={4} y={PADY + d * YS - 26} width={W - 8} height={52} rx={8}
+                fill={active ? 'rgba(56,189,248,0.07)' : 'transparent'}
+                stroke={active ? C.accent + '44' : 'transparent'} strokeDasharray="4 4" style={{ transition: T }} />
+              <text x={10} y={PADY + d * YS + 4} fontFamily={mono} fontSize={9} fill={active ? C.accent : C.dim}>L{d}</text>
+            </g>
+          );
+        })}
+
+        {/* edges */}
+        {nodes.map(nd => ['left', 'right'].map(side => {
+          const c = nd[side];
+          if (c === null) return null;
+          const a = xy(nd.id), b = xy(c);
+          const fresh = s.cur === nd.id && added.has(c);
+          return (
+            <line key={`${nd.id}-${side}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+              stroke={fresh ? C.orange : done.has(c) ? C.green + '77' : C.border} strokeWidth={fresh ? 2.5 : 1.5}
+              style={{ transition: T }} />
+          );
+        }))}
+
+        {/* nodes */}
+        {nodes.map(nd => {
+          const { x, y } = xy(nd.id);
+          const isCur = s.cur === nd.id;
+          const isAdded = added.has(nd.id);
+          const queued = inQ.has(nd.id);
+          const isDone = done.has(nd.id) && !isCur;
+          let stroke = C.border, fill = C.surface2, fg = C.dim;
+          if (queued)  { stroke = C.accent; fill = C.accentGlow; fg = C.accent; }
+          if (isAdded) { stroke = C.orange; fill = C.orangeGlow; fg = C.orange; }
+          if (isDone)  { stroke = C.green + 'aa'; fill = C.greenGlow; fg = C.green; }
+          if (isCur)   { stroke = C.purple; fill = C.purpleGlow; fg = C.purple; }
+          return (
+            <g key={nd.id} style={{ transition: T }}>
+              {isCur && <circle cx={x} cy={y} r={R + 6} fill="none" stroke={C.purple} strokeOpacity={0.35} strokeWidth={4} />}
+              <circle cx={x} cy={y} r={R} fill={fill} stroke={stroke} strokeWidth={isCur || isAdded ? 2.5 : 1.5} style={{ transition: T }} />
+              <text x={x} y={y + 4} textAnchor="middle" fontFamily={mono} fontSize={String(nd.val).length > 3 ? 9 : 11} fontWeight={700} fill={fg}>{nd.val}</text>
+              {queued && (
+                <text x={x + R - 2} y={y - R + 2} textAnchor="middle" fontFamily={mono} fontSize={8} fontWeight={700} fill={isAdded ? C.orange : C.accent}>q{inQ.get(nd.id)}</text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+// The Deque drawn as the linked list it is: head ⇄ … ⇄ tail
+function QueueView({ nodes, s }) {
+  const items = s.q;
+  const popped = s.phase === 'visit' ? s.cur : null;
+  const box = (id, kind, key) => {
+    const col = kind === 'popped' ? C.purple : kind === 'next' ? C.orange : C.accent;
+    return (
+      <div key={key} style={{
+        minWidth: 36, padding: '5px 8px', borderRadius: 7, textAlign: 'center',
+        background: kind === 'popped' ? C.purpleGlow : kind === 'next' ? C.orangeGlow : C.accentGlow,
+        borderWidth: 1, borderStyle: kind === 'popped' ? 'dashed' : 'solid', borderColor: col + '77',
+        fontFamily: mono, fontSize: 13, fontWeight: 700, color: col,
+        textDecoration: kind === 'popped' ? 'line-through' : 'none', transition: T,
+      }}>{nodes[id].val}</div>
+    );
+  };
+  const link = (k) => <span key={k} style={{ fontFamily: mono, fontSize: 11, color: C.dim }}>⇄</span>;
+
+  // nodes of the current level still in q come first; the rest is the next level
+  const curCount = s.phase === 'level' || s.phase === 'visit' ? s.remaining : 0;
+  const parts = [];
+  items.forEach((id, i) => {
+    if (i === curCount && curCount > 0) {
+      parts.push(<span key="div" style={{ width: 2, alignSelf: 'stretch', background: C.dim, borderRadius: 1, margin: '0 4px' }} />);
+    } else if (i > 0) parts.push(link(`l${i}`));
+    parts.push(box(id, i < curCount ? 'cur' : (s.phase === 'level' || s.phase === 'init') ? 'cur' : 'next', `b${id}`));
+  });
+
+  return (
+    <div style={{ padding: '4px 16px 12px' }}>
+      <div style={{ fontFamily: mono, fontSize: 9, color: C.dim, letterSpacing: 1, marginBottom: 6 }}>
+        q · Deque (linked list) · popleft ← head … tail ← append
+      </div>
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minHeight: 46,
+        padding: 8, borderRadius: 8, background: C.bg, border: `1px solid ${C.border}`,
+      }}>
+        {popped !== null && (
+          <>
+            {box(popped, 'popped', 'popped')}
+            <span style={{ fontFamily: mono, fontSize: 9, color: C.purple, marginRight: 4 }}>← popleft</span>
+          </>
+        )}
+        <span style={{ fontFamily: mono, fontSize: 9, color: C.accent }}>head</span>
+        {items.length ? parts : <span style={{ fontFamily: mono, fontSize: 11, color: C.dim, padding: '0 4px' }}>None (empty)</span>}
+        <span style={{ fontFamily: mono, fontSize: 9, color: C.orange }}>tail</span>
+      </div>
+      {(s.phase === 'visit' || s.phase === 'level') && s.q.length > 0 && (
+        <div style={{ display: 'flex', gap: 12, marginTop: 5, fontFamily: mono, fontSize: 9 }}>
+          <span style={{ color: C.accent }}>■ level {s.levelIdx}, still to pop: {curCount}</span>
+          {s.q.length - curCount > 0 && <span style={{ color: C.orange }}>■ level {s.levelIdx + 1}, waiting: {s.q.length - curCount}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ResultView({ s }) {
+  const rows = s.res;
+  const building = (s.phase === 'visit' || s.phase === 'level') ? s.level : null;
+  return (
+    <div style={{ padding: '0 16px 12px' }}>
+      <div style={{ fontFamily: mono, fontSize: 9, color: C.dim, letterSpacing: 1, marginBottom: 6 }}>res</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {rows.map((row, i) => (
+          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontFamily: mono, fontSize: 9, color: LEVEL_COLORS[i % LEVEL_COLORS.length], width: 22 }}>L{i}</span>
+            <span style={{
+              fontFamily: mono, fontSize: 12, fontWeight: 700, color: C.green,
+              background: s.phase === 'append' && i === rows.length - 1 ? C.greenGlow : 'transparent',
+              borderRadius: 5, padding: '1px 6px', transition: T,
+            }}>[{row.join(', ')}]</span>
+          </div>
+        ))}
+        {building && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontFamily: mono, fontSize: 9, color: C.purple, width: 22 }}>L{s.levelIdx}</span>
+            <span style={{ fontFamily: mono, fontSize: 12, fontWeight: 700, color: C.purple }}>
+              level = [{building.join(', ')}]{building.length < s.k ? ' …' : ''}
+            </span>
+          </div>
+        )}
+        {!rows.length && !building && <span style={{ fontFamily: mono, fontSize: 11, color: C.dim }}>[]</span>}
+      </div>
+    </div>
+  );
+}
+
+function InputPanel({ text, setText, error, onRun, onPreset, current }) {
+  return (
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, overflow: 'hidden', marginBottom: 16 }}>
+      <div style={{
+        padding: '8px 14px', borderBottom: `1px solid ${C.border}`,
+        fontFamily: mono, fontSize: 10, color: C.dim, letterSpacing: 2, textTransform: 'uppercase',
+      }}>Input — root (LeetCode level-order, null = no child)</div>
+
+      <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            type="text" value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') onRun(); }}
+            placeholder="e.g. [3,9,20,null,null,15,7]" spellCheck={false}
+            style={{
+              flex: 1, minWidth: 0,
+              fontFamily: mono, fontSize: 13, color: C.text,
+              background: C.surface2, border: `1px solid ${error ? C.red + '88' : C.border}`,
+              borderRadius: 8, padding: '8px 12px', outline: 'none',
+            }}
+          />
+          <button
+            onClick={onRun}
+            style={{
+              fontFamily: mono, fontSize: 12, fontWeight: 600,
+              padding: '8px 18px', borderRadius: 8,
+              background: C.accent, color: '#0a0e17',
+              border: `1px solid ${C.accent}`, cursor: 'pointer',
+              transition: 'all 0.2s', flexShrink: 0,
+            }}
+          >Run</button>
+        </div>
+
+        {error && <div style={{ fontFamily: mono, fontSize: 11, color: C.red }}>✗ {error}</div>}
+
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontFamily: mono, fontSize: 10, color: C.dim, marginRight: 2 }}>presets:</span>
+          {PRESETS.map((p) => {
+            const active = p.text === current;
+            return (
+              <button
+                key={p.label}
+                onClick={() => onPreset(p.text)}
+                title={p.text}
+                style={{
+                  fontFamily: mono, fontSize: 10, fontWeight: 600,
+                  padding: '4px 10px', borderRadius: 6, cursor: 'pointer',
+                  background: active ? C.accentGlow : C.surface2,
+                  color: active ? C.accent : C.dim,
+                  border: `1px solid ${active ? C.accent + '55' : C.border}`,
+                  transition: 'all 0.2s',
+                }}
+              >{p.label}</button>
+            );
+          })}
+          <span style={{ fontFamily: mono, fontSize: 10, color: C.dim, marginLeft: 'auto' }}>
+            ≤ {MAX_NODES} nodes · ≤ {MAX_DEPTH} levels
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function VarRow({ name, value, color, glow, active }) {
+  return (
+    <div style={{
+      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+      padding: '6px 10px', borderRadius: 6,
+      background: active ? glow : C.surface2,
+      border: `1px solid ${active ? color + '55' : C.border}`,
+      transition: 'all 0.4s',
+    }}>
+      <span style={{ fontFamily: mono, fontSize: 11, color: C.dim }}>{name}</span>
+      <span style={{ fontFamily: mono, fontSize: 14, fontWeight: 700, color: active ? color : C.text }}>{value}</span>
+    </div>
+  );
+}
+
+function StatePanel({ nodes, s }) {
+  const dash = '—';
+  const visiting = s.phase === 'visit';
+  const cur = s.cur !== null ? nodes[s.cur] : null;
+  const kidVal = (id) => (id === null ? 'None' : nodes[id].val);
+  return (
+    <div style={{
+      background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, overflow: 'hidden',
+      display: 'flex', flexDirection: 'column', height: '100%',
+    }}>
+      <div style={{
+        padding: '8px 14px', borderBottom: `1px solid ${C.border}`,
+        fontFamily: mono, fontSize: 10, color: C.dim, letterSpacing: 2, textTransform: 'uppercase', flexShrink: 0,
+      }}>Algo State</div>
+
+      <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8, flex: 1 }}>
+        <VarRow name="level #"  value={s.levelIdx ?? dash} color={C.accent} glow={C.accentGlow} active={s.phase === 'level'} />
+        <VarRow name="len(q) at start" value={s.k ?? dash} color={C.accent} glow={C.accentGlow} active={s.phase === 'level'} />
+        <VarRow name="loop i"   value={visiting ? `${s.k - s.remaining} / ${s.k}` : dash} color={C.purple} glow={C.purpleGlow} active={visiting} />
+        <VarRow name="node.val" value={cur ? cur.val : dash} color={C.purple} glow={C.purpleGlow} active={visiting} />
+        <VarRow name="node.left"  value={cur ? kidVal(cur.left) : dash}  color={C.orange} glow={C.orangeGlow} active={visiting && cur.left !== null} />
+        <VarRow name="node.right" value={cur ? kidVal(cur.right) : dash} color={C.orange} glow={C.orangeGlow} active={visiting && cur.right !== null} />
+        <VarRow name="len(q) now" value={s.phase === 'result' && !nodes.length ? dash : s.q.length} color={C.accent} glow={C.accentGlow} active={false} />
+
+        {s.phase === 'result' && (
+          <div style={{
+            padding: '10px 10px', borderRadius: 6, textAlign: 'center',
+            background: C.greenGlow, border: `1px solid ${C.green}44`,
+          }}>
+            <div style={{ fontFamily: mono, fontSize: 13, fontWeight: 700, color: C.green }}>return res ✓</div>
+            <div style={{ fontFamily: mono, fontSize: 9, color: C.dim, marginTop: 3, letterSpacing: 0.5 }}>{s.res.length} LEVEL{s.res.length === 1 ? '' : 'S'}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CodePanel({ highlighted }) {
+  return (
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, overflow: 'hidden' }}>
+      <div style={{
+        padding: '8px 14px', borderBottom: `1px solid ${C.border}`,
+        fontFamily: mono, fontSize: 10, color: C.dim, letterSpacing: 2, textTransform: 'uppercase',
+      }}>Python Code — BFS with a Queue</div>
+
+      <div style={{ padding: '6px 0', overflowX: 'auto' }}>
+        {CODE.map((line, i) => {
+          const hl = highlighted.includes(i);
+          return (
+            <div key={i} style={{
+              display: 'flex', alignItems: 'center',
+              padding: '3px 14px 3px 0',
+              background: hl ? C.accentGlow : 'transparent',
+              borderLeft: `3px solid ${hl ? C.accent : 'transparent'}`,
+              transition: 'background 0.3s, border-color 0.3s',
+            }}>
+              <span style={{
+                fontFamily: mono, fontSize: 10, color: C.dim,
+                width: 32, textAlign: 'right', marginRight: 14, userSelect: 'none', flexShrink: 0,
+              }}>{i + 1}</span>
+              <span style={{
+                fontFamily: mono, fontSize: 13, color: hl ? C.text : C.dim,
+                whiteSpace: 'pre', transition: 'color 0.3s',
+              }}>{'  '.repeat(line.ind)}{line.t}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Main App
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+export default function App() {
+  const [inputText, setInputText] = useState(DEFAULT_TEXT);
+  const [text, setText] = useState(DEFAULT_TEXT);
+  const [error, setError] = useState(null);
+  const [step, setStep] = useState(0);
+
+  const tree = useMemo(() => parseTree(inputText).value, [inputText]);
+  const STEPS = useMemo(() => buildSteps(tree.nodes, tree.root), [tree]);
+  const total = STEPS.length;
+  const s = STEPS[Math.min(step, total - 1)];
+
+  const load = (t) => {
+    setInputText(t);
+    setText(t);
+    setError(null);
+    setStep(0);
+  };
+
+  const run = () => {
+    const res = parseTree(text);
+    if (res.error) { setError(res.error); return; }
+    load(text.trim());
+  };
+
+  useEffect(() => {
+    const handle = (e) => {
+      if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
+      if (e.key === 'ArrowRight' || e.key === ' ') {
+        e.preventDefault();
+        setStep(p => Math.min(p + 1, total - 1));
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setStep(p => Math.max(p - 1, 0));
+      }
+    };
+    window.addEventListener('keydown', handle);
+    return () => window.removeEventListener('keydown', handle);
+  }, [total]);
+
+  const LEGEND = [
+    { color: C.purple, label: 'node just popped' },
+    { color: C.accent, label: 'in queue (qN = position)' },
+    { color: C.orange, label: 'just enqueued (next level)' },
+    { color: C.green,  label: 'visited' },
+  ];
+
+  const atStart = step === 0;
+  const atEnd = step >= total - 1;
+  const leftColor = s.phase === 'result' || s.phase === 'append' ? C.green : s.phase === 'visit' ? C.purple : C.accent;
+
+  return (
+    <div style={{ background: C.bg, minHeight: '100vh', color: C.text, fontFamily: sans, padding: '20px 12px' }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        ::-webkit-scrollbar { height: 6px; }
+        ::-webkit-scrollbar-track { background: ${C.surface}; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb { background: ${C.border}; border-radius: 3px; }
+        input[type=range] { -webkit-appearance: none; width: 100%; height: 6px;
+          background: ${C.border}; border-radius: 3px; outline: none; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none;
+          width: 18px; height: 18px; border-radius: 50%;
+          background: ${C.accent}; cursor: pointer;
+          box-shadow: 0 0 8px ${C.accentGlow}; }
+        input[type=range]::-moz-range-thumb { width: 18px; height: 18px;
+          border-radius: 50%; background: ${C.accent}; cursor: pointer;
+          border: none; box-shadow: 0 0 8px ${C.accentGlow}; }
+        input[type=text]:focus { border-color: ${C.accent}88 !important; }
+      `}</style>
+
+      <div style={{ maxWidth: 960, margin: '0 auto' }}>
+
+        {/* Header */}
+        <div style={{ marginBottom: 20 }}>
+          <h1 style={{ fontFamily: mono, fontSize: 17, fontWeight: 700, color: C.accent, letterSpacing: -0.3, marginBottom: 4 }}>Binary Tree Level Order Traversal</h1>
+          <p style={{ fontSize: 13, color: C.dim }}>
+            root = {inputText} &nbsp;&middot;&nbsp; BFS + Queue &nbsp;&middot;&nbsp; Use &larr; &rarr; keys or buttons
+          </p>
+        </div>
+
+        <InputPanel text={text} setText={setText} error={error} onRun={run} onPreset={load} current={inputText} />
+
+        {/* Step title + counter */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, gap: 12 }}>
+          <div style={{ fontFamily: mono, fontSize: 14, fontWeight: 700, color: C.text }}>{s.title}</div>
+          <div style={{
+            fontFamily: mono, fontSize: 11, color: C.dim, flexShrink: 0,
+            background: C.surface, padding: '3px 10px', borderRadius: 6,
+          }}>Step {step + 1} / {total}</div>
+        </div>
+
+        {/* Main: tree + queue + res | State Panel */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 16, alignItems: 'stretch' }}>
+          <div style={{
+            flex: '1 1 480px', minWidth: 0,
+            background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, overflow: 'hidden',
+          }}>
+            <div style={{
+              padding: '8px 14px', borderBottom: `1px solid ${C.border}`,
+              fontFamily: mono, fontSize: 10, color: C.dim, letterSpacing: 2, textTransform: 'uppercase',
+            }}>Tree · {tree.nodes.length} node{tree.nodes.length === 1 ? '' : 's'}</div>
+
+            <TreeView nodes={tree.nodes} root={tree.root} s={s} />
+            {tree.root !== null && <QueueView nodes={tree.nodes} s={s} />}
+            <ResultView s={s} />
+
+            <div style={{
+              display: 'flex', gap: 14, flexWrap: 'wrap', justifyContent: 'center',
+              padding: '2px 12px 16px', fontFamily: mono, fontSize: 10,
+            }}>
+              {LEGEND.map(({ color, label }) => (
+                <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <div style={{ width: 8, height: 8, borderRadius: 2, background: color }} />
+                  <span style={{ color: C.dim }}>{label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ width: 220, flexShrink: 0, flexGrow: 1, maxWidth: '100%' }}>
+            <StatePanel nodes={tree.nodes} s={s} />
+          </div>
+        </div>
+
+        {/* Description */}
+        <div style={{
+          background: C.surface,
+          borderTop: `1px solid ${C.border}`, borderRight: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}`,
+          borderLeft: `3px solid ${leftColor}`,
+          borderRadius: '0 10px 10px 0',
+          padding: '14px 18px', marginBottom: 16,
+        }}>
+          <p style={{ fontSize: 13, color: C.dim, lineHeight: 1.7, fontFamily: sans }}>{s.desc}</p>
+        </div>
+
+        {/* Code Panel */}
+        <div style={{ marginBottom: 20 }}>
+          <CodePanel highlighted={s.codeHL} />
+        </div>
+
+        {/* Controls */}
+        <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px 20px' }}>
+          <div>
+            <input
+              type="range" min={0} max={Math.max(total - 1, 0)} value={step}
+              onChange={(e) => setStep(Number(e.target.value))}
+              style={{ width: '100%' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 12, marginTop: 14 }}>
+            <button
+              onClick={() => setStep(0)}
+              disabled={atStart}
+              style={{
+                fontFamily: mono, fontSize: 11, fontWeight: 600,
+                padding: '8px 14px', borderRadius: 8,
+                background: C.surface2, color: atStart ? C.dim : C.text,
+                border: `1px solid ${C.border}`, cursor: atStart ? 'default' : 'pointer',
+                transition: 'all 0.2s',
+              }}
+            >Reset</button>
+
+            <button
+              onClick={() => setStep(Math.max(0, step - 1))}
+              disabled={atStart}
+              style={{
+                fontFamily: mono, fontSize: 12, fontWeight: 600,
+                padding: '8px 20px', borderRadius: 8,
+                background: atStart ? C.surface2 : C.accent + '20',
+                color: atStart ? C.dim : C.accent,
+                border: `1px solid ${atStart ? C.border : C.accent + '40'}`,
+                cursor: atStart ? 'default' : 'pointer',
+                transition: 'all 0.2s',
+              }}
+            >&larr; Prev</button>
+
+            <button
+              onClick={() => setStep(Math.min(total - 1, step + 1))}
+              disabled={atEnd}
+              style={{
+                fontFamily: mono, fontSize: 12, fontWeight: 600,
+                padding: '8px 20px', borderRadius: 8,
+                background: atEnd ? C.surface2 : C.accent,
+                color: atEnd ? C.dim : '#0a0e17',
+                border: `1px solid ${atEnd ? C.border : C.accent}`,
+                cursor: atEnd ? 'default' : 'pointer',
+                transition: 'all 0.2s',
+              }}
+            >Next &rarr;</button>
+          </div>
+        </div>
+
+        <p style={{ textAlign: 'center', fontSize: 11, color: C.border, marginTop: 16, fontFamily: mono }}>
+          &larr; &rarr; arrow keys &nbsp;&middot;&nbsp; spacebar = next
+        </p>
+      </div>
+    </div>
+  );
+}
