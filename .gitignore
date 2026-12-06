@@ -1,2 +1,6 @@
 .vscode
 .venv
+
+# Python bytecode caches
+__pycache__/
+*.pyc
