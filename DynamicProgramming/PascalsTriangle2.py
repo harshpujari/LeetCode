@@ -1,3 +1,5 @@
+from typing import List
+
 class Solution:
     def getRow(self, rowIndex: int) -> List[int]:
         # Start with the first element, which is always 1
